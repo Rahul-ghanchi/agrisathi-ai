@@ -274,7 +274,7 @@ function App() {
       formData.append("image", diseaseImage);
 
       const response = await fetch(
-        "http://localhost:5000/api/analyze-crop",
+        "https://agrisathi-ai-backend-r4qz.onrender.com/api/analyze-crop",
         {
           method: "POST",
           body: formData,
