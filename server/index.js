@@ -1,0 +1,247 @@
+import express from "express";
+import cors from "cors";
+import dotenv from "dotenv";
+import multer from "multer";
+import { GoogleGenAI } from "@google/genai";
+
+dotenv.config();
+
+const app = express();
+const PORT = 5000;
+
+app.use(cors());
+app.use(express.json());
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+});
+
+const apiKey = process.env.GEMINI_API_KEY;
+
+if (!apiKey) {
+  console.error("❌ GEMINI_API_KEY is missing in .env file");
+  process.exit(1);
+}
+
+const ai = new GoogleGenAI({
+  apiKey,
+});
+
+app.get("/", (req, res) => {
+  res.json({
+    message: "AgriSathi AI backend is running",
+  });
+});
+
+app.post(
+  "/api/analyze-crop",
+  upload.single("image"),
+  async (req, res) => {
+    console.log("📥 Crop analysis request received");
+
+    try {
+      if (!req.file) {
+        console.log("❌ No image uploaded");
+
+        return res.status(400).json({
+          success: false,
+          message: "No crop image uploaded.",
+        });
+      }
+
+      console.log(
+        `📷 Image received: ${req.file.originalname} (${req.file.mimetype})`
+      );
+
+      const base64Image = req.file.buffer.toString("base64");
+
+      const prompt = `
+You are AgriSathi, an AI agriculture assistant helping Indian farmers.
+
+Analyze the uploaded crop/plant image carefully.
+
+Return ONLY valid JSON.
+Do not use markdown.
+Do not use code fences.
+Do not write any explanation outside the JSON.
+
+Use exactly this JSON structure:
+
+{
+  "disease": "Most likely disease or plant problem name",
+  "problem": "Short description of the problem detected",
+  "confidence": 0,
+  "symptoms": [
+    "Visible symptom 1",
+    "Visible symptom 2",
+    "Visible symptom 3"
+  ],
+  "cause": "Most likely possible cause",
+  "treatment": [
+    "Recommended action 1",
+    "Recommended action 2"
+  ],
+  "prevention": [
+    "Prevention tip 1",
+    "Prevention tip 2"
+  ],
+  "uncertain": false
+}
+
+IMPORTANT RULES:
+
+1. Analyze ONLY what is visible in the image.
+2. Do not claim 100% certainty.
+3. confidence must be a number between 0 and 100.
+4. If the image is unclear, confidence should be low.
+5. If you cannot confidently identify a disease, say "Uncertain crop health issue".
+6. Set uncertain to true when confidence is below 70.
+7. symptoms must contain short, practical visible symptoms.
+8. treatment must contain practical management steps.
+9. prevention must contain practical prevention tips.
+10. Keep language simple and useful for an Indian farmer.
+11. Do not recommend dangerous chemical use without appropriate caution.
+12. If no disease or problem is clearly visible, say so.
+13. Return valid JSON only.
+`;
+
+      console.log("🤖 Sending image to Gemini...");
+
+      const geminiRequest = ai.models.generateContent({
+        model: "gemini-2.5-flash",
+        contents: [
+          {
+            inlineData: {
+              mimeType: req.file.mimetype,
+              data: base64Image,
+            },
+          },
+          {
+            text: prompt,
+          },
+        ],
+      });
+
+      const timeout = new Promise((_, reject) => {
+        setTimeout(() => {
+          reject(
+            new Error(
+              "Gemini API request timed out after 60 seconds."
+            )
+          );
+        }, 60000);
+      });
+
+      const response = await Promise.race([
+        geminiRequest,
+        timeout,
+      ]);
+
+      console.log("✅ Gemini response received");
+
+      let analysisText = response.text?.trim();
+
+      if (!analysisText) {
+        console.log("❌ Gemini returned empty response");
+
+        return res.status(500).json({
+          success: false,
+          message: "Gemini returned an empty analysis.",
+        });
+      }
+
+      console.log("🧠 Raw Gemini response:");
+      console.log(analysisText);
+
+      // Remove accidental markdown code fences if Gemini adds them
+      analysisText = analysisText
+        .replace(/^```json\s*/i, "")
+        .replace(/^```\s*/i, "")
+        .replace(/\s*```$/i, "")
+        .trim();
+
+      let analysis;
+
+      try {
+        analysis = JSON.parse(analysisText);
+      } catch (parseError) {
+        console.error("❌ Could not parse Gemini JSON:");
+        console.error(parseError);
+
+        return res.status(500).json({
+          success: false,
+          message:
+            "Gemini returned an invalid analysis format.",
+          rawAnalysis: analysisText,
+        });
+      }
+
+      // Make sure frontend always receives safe values
+      const cleanAnalysis = {
+        disease:
+          typeof analysis.disease === "string"
+            ? analysis.disease
+            : "Uncertain crop health issue",
+
+        problem:
+          typeof analysis.problem === "string"
+            ? analysis.problem
+            : "A possible crop health issue was detected.",
+
+        confidence:
+          typeof analysis.confidence === "number"
+            ? Math.max(
+                0,
+                Math.min(100, analysis.confidence)
+              )
+            : 0,
+
+        symptoms: Array.isArray(analysis.symptoms)
+          ? analysis.symptoms
+          : [],
+
+        cause:
+          typeof analysis.cause === "string"
+            ? analysis.cause
+            : "The exact cause could not be determined from the image alone.",
+
+        treatment: Array.isArray(analysis.treatment)
+          ? analysis.treatment
+          : [],
+
+        prevention: Array.isArray(analysis.prevention)
+          ? analysis.prevention
+          : [],
+
+        uncertain:
+          typeof analysis.uncertain === "boolean"
+            ? analysis.uncertain
+            : true,
+      };
+
+      console.log("🌱 Crop analysis completed successfully");
+
+      return res.json({
+        success: true,
+        analysis: cleanAnalysis,
+      });
+    } catch (error) {
+      console.error("❌ Gemini analysis error:");
+      console.error(error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Crop analysis failed.",
+        error:
+          error?.message ||
+          "Unknown Gemini API error occurred.",
+      });
+    }
+  }
+);
+
+app.listen(PORT, () => {
+  console.log(
+    `🌱 AgriSathi backend running on http://localhost:${PORT}`
+  );
+});
