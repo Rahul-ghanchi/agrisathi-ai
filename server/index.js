@@ -108,39 +108,55 @@ IMPORTANT RULES:
 13. Return valid JSON only.
 `;
 
-      console.log("🤖 Sending image to Gemini...");
+      const modelsToTry = ["gemini-3.6-flash", "gemini-flash-latest", "gemini-3.5-flash"];
+      let response;
+      let lastError;
 
-      const geminiRequest = ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        contents: [
-          {
-            inlineData: {
-              mimeType: req.file.mimetype,
-              data: base64Image,
-            },
-          },
-          {
-            text: prompt,
-          },
-        ],
-      });
+      for (const modelName of modelsToTry) {
+        try {
+          console.log(`🤖 Sending image to Gemini (${modelName})...`);
 
-      const timeout = new Promise((_, reject) => {
-        setTimeout(() => {
-          reject(
-            new Error(
-              "Gemini API request timed out after 60 seconds."
-            )
-          );
-        }, 60000);
-      });
+          const geminiRequest = ai.models.generateContent({
+            model: modelName,
+            contents: [
+              {
+                inlineData: {
+                  mimeType: req.file.mimetype,
+                  data: base64Image,
+                },
+              },
+              {
+                text: prompt,
+              },
+            ],
+          });
 
-      const response = await Promise.race([
-        geminiRequest,
-        timeout,
-      ]);
+          const timeout = new Promise((_, reject) => {
+            setTimeout(() => {
+              reject(
+                new Error(
+                  "Gemini API request timed out after 60 seconds."
+                )
+              );
+            }, 60000);
+          });
 
-      console.log("✅ Gemini response received");
+          response = await Promise.race([
+            geminiRequest,
+            timeout,
+          ]);
+
+          console.log(`✅ Gemini (${modelName}) response received`);
+          break;
+        } catch (err) {
+          console.warn(`⚠️ Gemini model ${modelName} failed:`, err.message);
+          lastError = err;
+        }
+      }
+
+      if (!response) {
+        throw lastError || new Error("All Gemini models failed to respond.");
+      }
 
       let analysisText = response.text?.trim();
 
@@ -234,7 +250,7 @@ IMPORTANT RULES:
 
       return res.status(500).json({
         success: false,
-        message: "Crop analysis failed.",
+        message: error?.message || "Crop analysis failed.",
         error:
           error?.message ||
           "Unknown Gemini API error occurred.",
@@ -244,7 +260,8 @@ IMPORTANT RULES:
 );
 
 // Fallback for Single Page Application routing (serves index.html)
-app.get("*", (req, res) => {
+app.use((req, res, next) => {
+  if (req.method !== "GET") return next();
   if (req.path.startsWith("/api/")) {
     return res.status(404).json({ success: false, message: "API endpoint not found" });
   }

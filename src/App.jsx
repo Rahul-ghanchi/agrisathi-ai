@@ -273,13 +273,16 @@ function App() {
       const formData = new FormData();
       formData.append("image", diseaseImage);
 
-      const response = await fetch(
-        "https://agrisathi-ai-backend-r4qz.onrender.com/api/analyze-crop",
-        {
-          method: "POST",
-          body: formData,
-        }
-      );
+      const apiUrl = import.meta.env.VITE_API_URL
+        ? `${import.meta.env.VITE_API_URL}/api/analyze-crop`
+        : window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"
+          ? "http://localhost:5000/api/analyze-crop"
+          : "/api/analyze-crop";
+
+      const response = await fetch(apiUrl, {
+        method: "POST",
+        body: formData,
+      });
 
       const data = await response.json();
 
@@ -322,11 +325,17 @@ function App() {
     } catch (error) {
       console.error("Disease analysis error:", error);
 
+      let friendlyMessage = error.message || "Could not connect to the AgriSathi AI backend. Make sure the server is running on port 5000.";
+      try {
+        const parsed = JSON.parse(friendlyMessage);
+        if (parsed?.error?.message) {
+          friendlyMessage = parsed.error.message;
+        }
+      } catch {}
+
       setDiseaseResult({
         type: "error",
-        message:
-          error.message ||
-          "Could not connect to the AgriSathi AI backend. Make sure the server is running on port 5000.",
+        message: friendlyMessage,
       });
     } finally {
       setIsAnalyzing(false);
